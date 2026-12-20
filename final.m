@@ -1,11 +1,11 @@
 %% Bridge Vibration Signal: Decomposition & Reconstruction Pipeline
 clear; clc; close all;
 
-% --- 1. Load & Slice ONE Representative Bridge Channel ---
-mat_file = '2012-01-31 11-VIB.mat'; % 留空則用合成訊號測試
-ch_idx   = 14;  % 要擷取的 channel 編號
-win_sec  = 20;  % 若要切窗可調整（設為 inf 則用整段）
-fs       = 20;  % [Hz] 橋梁取樣率（若 .mat 內有 fs 變數會自動覆蓋）
+% --- 1. Load and Extract One Representative Bridge Channel ---
+mat_file = '2012-01-31 11-VIB.mat'; % Set to '' to use a synthetic test signal
+ch_idx   = 14;  % Channel number to extract
+win_sec  = 20;  % Analysis window in seconds (set to inf to use the entire signal)
+fs       = 20;  % Sampling frequency [Hz] (overwritten if fs exists in the MAT file)
 
 x = [];
 if ~isempty(mat_file)
@@ -36,7 +36,7 @@ if ~isempty(mat_file)
         end
     end
     if isempty(var_name)
-        error('找不到可用的數值矩陣變數，請用 whos(''-file'', mat_file) 檢查結構。');
+        error('No valid numeric matrix found. Please inspect the MAT file using whos(''-file'', mat_file).');
     end
 
     raw_mat = double(S.(var_name));
@@ -65,9 +65,9 @@ x = x(:);
 N = numel(x);
 t = (0:N-1)' / fs;
 
-% --- 1b. Remove Linear Trend (Keep Raw & Detrended) ---
+% --- 1b. Remove Linear Trend and Retain Both Raw and Detrended Signals ---
 x_detrend = detrend(x);
-x_input   = x_detrend; % 統一作為三種方法的輸入
+x_input   = x_detrend; % Use the detrended signal as the common input for all methods
 
 figure('Name', 'Raw vs Detrended', 'Color', 'w', 'Position', [60 60 1000 500]);
 subplot(2,1,1);
@@ -80,7 +80,7 @@ plot(t, x_detrend, 'b', 'LineWidth', 0.9); grid on;
 xlabel('Time (s)'); ylabel('Acceleration');
 title('Detrended Signal (Linear Trend Removed)');
 
-% --- 2. Original/Detrended Signal & STFT ---
+% --- 2. Analyze the Detrended Signal Using STFT ---
 win_len  = max(8, min(N, round(1.0 * fs)));
 win      = hann(win_len, 'periodic');
 noverlap = min(win_len - 1, round(0.9 * win_len));
@@ -90,13 +90,13 @@ nfft     = max(2^nextpow2(win_len * 4), 2048);
     'Window', win, 'OverlapLength', noverlap, 'FFTLength', nfft, 'FrequencyRange', 'onesided');
 S_db = 10*log10(abs(S_stft).^2 + eps);
 
-% --- 3. Butterworth Zero-Phase Low-Pass Filter ---
+% --- 3. Butterworth Zero-Phase Low-Pass Filtering ---
 fc_low = min(8, 0.8 * (fs/2));
 Wn = min(fc_low / (fs/2), 0.95);
 [b_bw, a_bw] = butter(6, Wn, 'low');
 x_bw = filtfilt(b_bw, a_bw, x_input);
 
-% Figure 1: Detrended Input, STFT, Butterworth
+% Figure 1: Detrended Signal, STFT, and Butterworth Filtering
 figure('Name', 'Milestone 1: Detrended, STFT, Butterworth', 'Color', 'w', 'Position', [80 80 1200 720]);
 subplot(3,1,1);
 plot(t, x_input, 'k', 'LineWidth', 0.9); grid on;
@@ -105,7 +105,8 @@ title(sprintf('Detrended Bridge Signal (ch=%d, fs=%.1f Hz)', ch_idx, fs));
 
 subplot(3,1,2);
 imagesc(tau_stft, f_stft, S_db); axis xy; ylim([0, fs/2]);
-cb = colorbar;cb.Color = 'k';  
+cb = colorbar;
+cb.Color = 'k';
 xlabel('Time (s)'); ylabel('Frequency (Hz)');
 title('STFT Spectrogram of Detrended Signal (dB)');
 
@@ -113,10 +114,10 @@ subplot(3,1,3);
 plot(t, x_input, 'Color', [0.65 0.65 0.65]); hold on;
 plot(t, x_bw, 'b', 'LineWidth', 1.2); grid on;
 xlabel('Time (s)'); ylabel('Acceleration');
-title(sprintf('Butterworth Low-Pass on Detrended Signal (fc = %.1f Hz)', fc_low));
-legend('Detrended', 'Butterworth', 'Location', 'best');
+title(sprintf('Butterworth Low-Pass Filtering (fc = %.1f Hz)', fc_low));
+legend('Detrended Input', 'Butterworth', 'Location', 'best');
 
-% --- 4. EMD Decomposition & Reconstruction ---
+% --- 4. EMD Decomposition and Reconstruction ---
 has_emd = (exist('emd', 'file') == 2);
 if has_emd
     [imf, res] = emd(x_input, 'Interpolation', 'pchip');
@@ -127,17 +128,17 @@ if has_emd
         x_emd = modes;
     end
 else
-    warning('emd not found in path; skipping EMD reconstruction.');
+    warning('EMD function not found in the MATLAB path. Skipping EMD reconstruction.');
     x_emd = nan(size(x_input));
 end
 
-% --- 5. SSA Decomposition & Reconstruction (+ Singular Value Energy) ---
+% --- 5. SSA Decomposition and Reconstruction with Singular Value Energy Analysis ---
 L_ssa = min(round(2*fs), max(2, floor(N/3)));
 comp_idx = 1:min(6, L_ssa);
 if exist('ssa_filter', 'file') == 2
     x_ssa = ssa_filter(x_input, L_ssa, comp_idx);
 
-    % 計算奇異值能量比例（僅作診斷，不更動 ssa_filter）
+    % Calculate singular value energy ratios for diagnostic purposes only.
     K_ssa = N - L_ssa + 1;
     X_ssa = zeros(L_ssa, K_ssa);
     for j = 1:K_ssa
@@ -157,52 +158,71 @@ if exist('ssa_filter', 'file') == 2
     subplot(1,2,2);
     plot(1:n_show, cum_ratio(1:n_show)*100, '-o', 'LineWidth', 1.2); grid on;
     xlabel('Component Index'); ylabel('Cumulative Energy (%)');
-    title('Cumulative Energy (Selected 1:6)');
+    title('Cumulative Energy (Selected Components 1–6)');
 else
-    warning('ssa_filter.m not found in path; skipping SSA reconstruction.');
+    warning('ssa_filter.m not found in the MATLAB path. Skipping SSA reconstruction.');
     x_ssa = nan(size(x_input));
 end
 
-% --- 6. Residuals & Reconstructed Signal Overlay ---
+% --- 6. Calculate Residuals and Compare Reconstructed Signals ---
 r_bw  = x_input - x_bw;
 r_emd = x_input - x_emd;
 r_ssa = x_input - x_ssa;
 
 figure('Name', 'Residual Comparison', 'Color', 'w', 'Position', [110 110 1000 680]);
-subplot(3,1,1); plot(t, r_bw,  'b'); grid on; title('Butterworth Residual (x\_input - x\_bw)');  xlabel('Time (s)'); ylabel('Amplitude');
-subplot(3,1,2); plot(t, r_emd, 'r'); grid on; title('EMD Residual (x\_input - x\_emd)');         xlabel('Time (s)'); ylabel('Amplitude');
-subplot(3,1,3); plot(t, r_ssa, 'g'); grid on; title('SSA Residual (x\_input - x\_ssa)');         xlabel('Time (s)'); ylabel('Amplitude');
+subplot(3,1,1);
+plot(t, r_bw, 'b'); grid on;
+title('Butterworth Residual (x\_input - x\_bw)');
+xlabel('Time (s)'); ylabel('Amplitude');
+
+subplot(3,1,2);
+plot(t, r_emd, 'r'); grid on;
+title('EMD Residual (x\_input - x\_emd)');
+xlabel('Time (s)'); ylabel('Amplitude');
+
+subplot(3,1,3);
+plot(t, r_ssa, 'g'); grid on;
+title('SSA Residual (x\_input - x\_ssa)');
+xlabel('Time (s)'); ylabel('Amplitude');
 
 figure('Name', 'Reconstructed Signal Comparison', 'Color', 'w', 'Position', [130 130 1100 620]);
 subplot(2,1,1);
 plot(t, x_input, 'k', 'LineWidth', 1.2); hold on;
-plot(t, x_bw,  'b--', 'LineWidth', 1.0);
+plot(t, x_bw, 'b--', 'LineWidth', 1.0);
 plot(t, x_emd, 'r-.', 'LineWidth', 1.0);
-plot(t, x_ssa, 'g:',  'LineWidth', 1.3);
-grid on; xlabel('Time (s)'); ylabel('Acceleration');
+plot(t, x_ssa, 'g:', 'LineWidth', 1.3);
+grid on;
+xlabel('Time (s)'); ylabel('Acceleration');
 title('Signal Reconstruction Comparison (Full Window)');
 lgd1 = legend('Detrended Input', 'Butterworth', 'EMD', 'SSA', 'Location', 'southwest');
-lgd1.Units = 'pixels'; pos = lgd1.Position; pos(1) = pos(1) + 150; lgd1.Position = pos;
+lgd1.Units = 'pixels';
+pos = lgd1.Position;
+pos(1) = pos(1) + 150;
+lgd1.Position = pos;
 
 subplot(2,1,2);
 idx_zoom = (t >= 5) & (t <= 10);
 plot(t(idx_zoom), x_input(idx_zoom), 'k', 'LineWidth', 1.3); hold on;
-plot(t(idx_zoom), x_bw(idx_zoom),  'b--', 'LineWidth', 1.1);
+plot(t(idx_zoom), x_bw(idx_zoom), 'b--', 'LineWidth', 1.1);
 plot(t(idx_zoom), x_emd(idx_zoom), 'r-.', 'LineWidth', 1.1);
-plot(t(idx_zoom), x_ssa(idx_zoom), 'g:',  'LineWidth', 1.4);
-grid on; xlabel('Time (s)'); ylabel('Acceleration');
+plot(t(idx_zoom), x_ssa(idx_zoom), 'g:', 'LineWidth', 1.4);
+grid on;
+xlabel('Time (s)'); ylabel('Acceleration');
 title('Zoomed View (5–10 s)');
 lgd2 = legend('Detrended Input', 'Butterworth', 'EMD', 'SSA', 'Location', 'southwest');
-lgd2.Units = 'pixels'; pos = lgd2.Position; pos(1) = pos(1) + 15; lgd2.Position = pos;
+lgd2.Units = 'pixels';
+pos = lgd2.Position;
+pos(1) = pos(1) + 15;
+lgd2.Position = pos;
 
-% --- 7. Quantitative Comparison & PSD (on Detrended Input) ---
+% --- 7. Quantitative Comparison and PSD Analysis ---
 psd_win  = hann(win_len, 'periodic');
 nfft_psd = max(2^nextpow2(win_len), nfft);
 [pxx_raw, f_psd] = pwelch(x_input, psd_win, noverlap, nfft_psd, fs);
 pxx_bw = pwelch(x_bw, psd_win, noverlap, nfft_psd, fs);
 
 rmse_bw = sqrt(mean(r_bw.^2));
-fprintf('RMSE vs Detrended | Butterworth: %.6f', rmse_bw);
+fprintf('RMSE vs Detrended Input | Butterworth: %.6f', rmse_bw);
 
 has_emd_valid = all(isfinite(x_emd));
 if has_emd_valid
@@ -221,7 +241,7 @@ fprintf('\n');
 
 figure('Name', 'Spectral Retention (PSD)', 'Color', 'w', 'Position', [150 150 950 460]);
 semilogy(f_psd, pxx_raw, 'k', 'LineWidth', 1.2); hold on;
-semilogy(f_psd, pxx_bw,  'b--', 'LineWidth', 1.1);
+semilogy(f_psd, pxx_bw, 'b--', 'LineWidth', 1.1);
 leg_entries = {'Detrended Input', 'Butterworth'};
 
 if has_emd_valid
@@ -234,16 +254,15 @@ if has_ssa_valid
 end
 xlim([0, fs/2]); grid on;
 xlabel('Frequency (Hz)'); ylabel('PSD');
-title('PSD Comparison Across Methods (Detrended)');
+title('PSD Comparison Across Methods (Detrended Input)');
 legend(leg_entries, 'Location', 'southwest');
 
-% --- 8. Apply Consistent Plot Style to All Figures ---
-
+% --- 8. Apply Consistent Plot Formatting to All Figures ---
 fig_list = findall(groot, 'Type', 'figure');
 
 for i = 1:numel(fig_list)
 
-    % Axes style
+    % Format axes
     ax_list = findall(fig_list(i), 'Type', 'axes');
 
     for j = 1:numel(ax_list)
@@ -259,7 +278,7 @@ for i = 1:numel(fig_list)
             'GridAlpha', 0.25);
     end
 
-    % Axis labels and titles
+    % Format axis labels and titles
     text_list = findall(fig_list(i), 'Type', 'text');
 
     set(text_list, ...
@@ -267,7 +286,7 @@ for i = 1:numel(fig_list)
         'FontName', 'Arial', ...
         'FontWeight', 'bold');
 
-    % Legend style
+    % Format legends
     legend_list = findall(fig_list(i), 'Type', 'legend');
 
     for j = 1:numel(legend_list)
